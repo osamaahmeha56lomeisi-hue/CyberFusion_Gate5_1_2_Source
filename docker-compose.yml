@@ -1,0 +1,58 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: cyberfusion
+      POSTGRES_USER: cf_bootstrap
+      POSTGRES_PASSWORD: "${POSTGRES_BOOTSTRAP_PASSWORD:?Set POSTGRES_BOOTSTRAP_PASSWORD in .env}"
+      DB_MIGRATOR_PASSWORD: "${DB_MIGRATOR_PASSWORD:?Set DB_MIGRATOR_PASSWORD in .env}"
+      DB_APP_PASSWORD: "${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env}"
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - cyberfusion_pgdata_v2:/var/lib/postgresql/data
+      - ./infra/postgres/init/010-create-application-roles.sh:/docker-entrypoint-initdb.d/010-create-application-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cf_bootstrap -d cyberfusion"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: development
+      DATABASE_URL: "postgresql+psycopg://cf_app:${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env}@db:5432/cyberfusion"
+      MIGRATION_DATABASE_URL: "postgresql+psycopg://cf_migrator:${DB_MIGRATOR_PASSWORD:?Set DB_MIGRATOR_PASSWORD in .env}@db:5432/cyberfusion"
+    command: ["sh", "-c", "alembic upgrade head && python -m app.cli seed-rbac && python -m app.cli grant-runtime-permissions && python scripts/verify_postgres.py"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: development
+      DATABASE_URL: "postgresql+psycopg://cf_app:${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env}@db:5432/cyberfusion"
+      SESSION_COOKIE_NAME: cf_session
+      SESSION_COOKIE_SECURE: "false"
+      SESSION_COOKIE_SAMESITE: lax
+      SESSION_TTL_MINUTES: "30"
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  cyberfusion_pgdata_v2:
